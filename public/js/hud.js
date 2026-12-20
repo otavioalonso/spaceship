@@ -74,15 +74,22 @@ constructor(element_id) {
     this.hide();
 }
 
+// ra, dec in degrees. The chart image (see py/parse_galaxies.py) is 360 x 150 px and
+// spans 0-360 in (RA + 270) % 360 horizontally and Dec 90 (top) to -40 (bottom).
 setCoords(ra, dec) {
-    this.lines[0].setAttribute('x1', ra);
-    this.lines[0].setAttribute('x2', ra);
-    this.lines[1].setAttribute('y1', 90 - dec);
-    this.lines[1].setAttribute('y2', 90 - dec);
-    this.pointer.style.left = `${ra - 4}px`;
-    this.pointer.style.bottom = `${(dec + 40) + 6}px`;
-    
-    this.text.innerHTML = `RA = ${((ra + 90) % 360).toFixed(1)}°,&nbsp;&nbsp;&nbsp;DEC = ${dec.toFixed(1)}°`;
+    const x = (ra + 270) % 360;
+    // Keep the marker on the chart when the camera is outside the plotted Dec range
+    const clampedDec = Math.min(90, Math.max(-40, dec));
+    const y = (90 - clampedDec) * 150 / 130;
+
+    this.lines[0].setAttribute('x1', x);
+    this.lines[0].setAttribute('x2', x);
+    this.lines[1].setAttribute('y1', y);
+    this.lines[1].setAttribute('y2', y);
+    this.pointer.style.left = `${x - 4}px`;
+    this.pointer.style.top = `${y - 4}px`;
+
+    this.text.innerHTML = `RA = ${ra.toFixed(1)}°,&nbsp;&nbsp;&nbsp;DEC = ${dec.toFixed(1)}°`;
 }
 
 setDirection(degrees) {

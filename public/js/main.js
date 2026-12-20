@@ -6,6 +6,15 @@ import { FlyControls } from 'FlyControls';
 
 const h = 0.7;
 
+// FlyControls speeds are tuned for the old fixed step of 0.01 per frame at 60 fps,
+// i.e. 0.6 per second. Scaling the real frame time by this keeps the same feel
+// on any refresh rate.
+const FLY_TIME_SCALE = 0.6;
+const MAX_FRAME_TIME = 0.1; // seconds; avoids a jump after the tab was in the background
+
+// When leaving fly mode, orbit around a point at least this far ahead of the camera.
+const MIN_ORBIT_DISTANCE = 500;
+
 const color_code = [
         [1.0, 0.8, 0.5], // BGS
         [1.0, 0.5, 0.5], // LRG
@@ -22,7 +31,7 @@ let hudElement, infoElement, loadingElement;
 let showColors, showPanel, keysDown;
 let speedGauge, xyMap, skyChart, hudInfo;
 let tabulatedRedshift;
-let interacted = 0;
+let lastFrameTime = performance.now();
 
 // Initialize the three.js scene
 function init() {
@@ -84,8 +93,15 @@ function init() {
 
   window.addEventListener('keydown', (event) => {
     keysDown[event.code] = true;
-    handleKeyboard();
-    interacted += 1;
+
+    // Toggles fire once per press: ignore key auto-repeat and browser shortcuts (Ctrl+C etc.)
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+
+    switch (event.code) {
+      case 'KeyC': toggleColor(); break;
+      case 'KeyP': togglePanel(); break;
+      case 'KeyM': toggleControls(); break;
+    }
 
     if(/^[0-9]$/i.test(event.key)) {
       setSpeed(parseInt(event.key));
@@ -94,25 +110,18 @@ function init() {
 
   window.addEventListener('keyup', (event) => {
     keysDown[event.code] = false;
-    interacted -= 1;
-    handleKeyboard();
   });
 
+  updateInfoPanel();
   updateHUD();
-}
-
-function handleKeyboard() {
-  if (keysDown['KeyC']) toggleColor();
-  if (keysDown['KeyP']) togglePanel();
-  if (keysDown['KeyM']) toggleControls();
 }
 
 function updateSpeedometer() {
   const speed = flyControls.forwardSpeed*6/10000;
-  speedGauge.setFracWhite(speed);  
+  speedGauge.setFracWhite(speed);
   speedGauge.setFracColored(keysDown['KeyW'] || keysDown['KeyS'] ? speed : 0);
-  speedGauge.setNumber((flyControls.forwardSpeed*60/100).toFixed(0));
-    
+  // Scene units are Mpc*h, so divide by h to show Mpc/s
+  speedGauge.setNumber((flyControls.forwardSpeed*FLY_TIME_SCALE/h).toFixed(0));
 }
 
 function toggleControls() {
@@ -123,8 +132,16 @@ function toggleControls() {
     xyMap.show();
     skyChart.show();
     hudInfo.show();
+    updateHUD();
 
   } else {
+    // Orbit around a point straight ahead (the point on the line of sight closest
+    // to Earth), so the view keeps facing the same way instead of snapping to the origin.
+    const direction = new THREE.Vector3();
+    camera.getWorldDirection(direction);
+    const distanceAhead = Math.max(-camera.position.dot(direction), MIN_ORBIT_DISTANCE);
+    orbitControls.target.copy(camera.position).addScaledVector(direction, distanceAhead);
+
     controls = orbitControls;
     orbitControls.enabled = true;
     speedGauge.hide();
@@ -132,6 +149,7 @@ function toggleControls() {
     skyChart.hide();
     hudInfo.hide();
   }
+  updateInfoPanel();
 }
 
 function setSpeed(speed) {
@@ -151,6 +169,11 @@ function hideLoading() {
     infoElement.style.display = 'block';
 }
 
+function showLoadingError(message) {
+  loadingElement.style.display = 'block';
+  loadingElement.textContent = message;
+}
+
 function togglePanel() {
   showPanel = !showPanel;
   infoElement.style.display = showPanel ? 'block' : 'none';
@@ -158,9 +181,12 @@ function togglePanel() {
 
 function toggleColor() {
   showColors = !showColors;
-  // Toggle between using and not using vertex colors
-  galaxyPoints.material.vertexColors = showColors;
-  galaxyPoints.material.needsUpdate = true; // Ensure the change is applied
+  // Before the galaxies have loaded, the material picks up showColors when it is created
+  if (galaxyPoints) {
+    galaxyPoints.material.vertexColors = showColors;
+    galaxyPoints.material.needsUpdate = true; // Ensure the change is applied
+  }
+  updateInfoPanel();
 }
 
 function onWindowResize() {
@@ -220,7 +246,7 @@ async function loadGalaxyData() {
     showLoading();
     const response = await fetch("data/galaxies.json.gz");
     if (!response.ok) {
-      throw new Error("Network response was not OK");
+      throw new Error(`data/galaxies.json.gz: HTTP ${response.status} (see README for how to generate it)`);
     }
 
     const compressedData = await response.arrayBuffer();
@@ -282,13 +308,15 @@ async function loadGalaxyData() {
 
   } catch (error) {
     console.error("Error loading galaxy data:", error);
+    showLoadingError("Could not load the galaxy data. Please try again later.");
   }
 }
 
 function updateMaps() {
-  const x = camera.position.x;
-  const y = camera.position.y;
-  const z = camera.position.z;
+  // The minimap and sky chart images are in Mpc; scene units are Mpc*h
+  const x = camera.position.x/h;
+  const y = camera.position.y/h;
+  const z = camera.position.z/h;
 
   xyMap.setXY(x, y, z);
 
@@ -302,26 +330,25 @@ function updateMaps() {
 
   const r = Math.sqrt(x*x + y*y + z*z);
   const dec = Math.asin(z/r);
-  const ra = Math.atan2(y,x/Math.cos(Math.PI/6));
+  const ra = Math.atan2(y, x);
 
-  skyChart.setCoords((THREE.MathUtils.radToDeg(ra) + 270) % 360, THREE.MathUtils.radToDeg(dec));
+  skyChart.setCoords((THREE.MathUtils.radToDeg(ra) + 360) % 360, THREE.MathUtils.radToDeg(dec));
 }
 
 function animate() {
   requestAnimationFrame(animate);
 
-  // Rotate the entire system slowly for a 3D effect
-  // if (galaxyPoints) {
-  //   galaxyPoints.rotation.x += 0.0002;
-  // }
+  const now = performance.now();
+  const frameTime = Math.min((now - lastFrameTime) / 1000, MAX_FRAME_TIME);
+  lastFrameTime = now;
 
-  if(controls){
-    controls.update(0.01);
-  }
-
-  if(interacted) {
+  if (controls === flyControls) {
+    flyControls.update(frameTime * FLY_TIME_SCALE);
     updateHUD();
+  } else if (controls) {
+    controls.update();
   }
+
   renderer.render(scene, camera);
 }
 
@@ -346,11 +373,13 @@ function updateHUD() {
   }
 
   hudInfo.setData(redshift, (distance).toFixed(0));
+}
 
+function updateInfoPanel() {
   const flyMode = isComputer ? `Fly mode [M]: ${!orbitControls.enabled ? 'enabled' : 'disabled'}<br>` : ''
   infoElement.innerHTML = `
   ${isComputer && !orbitControls.enabled ? 'Move [WASDRF]<br>' : ''}
-  ${isComputer && !orbitControls.enabled ? 'Rotate [▲ ▼ ◀ ▼ QE]<br>' : ''}
+  ${isComputer && !orbitControls.enabled ? 'Rotate [▲ ▼ ◀ ▶ QE]<br>' : ''}
   ${isComputer && !orbitControls.enabled ? 'Change speed [0–9]<br>' : ''}
   ${flyMode}
   Colors ${isComputer ? '[C]' : '[tap here]'}: ${showColors ? 'enabled' : 'disabled'}<br>
