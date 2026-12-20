@@ -19,6 +19,7 @@ static site.
 | `Q` `E` | Roll |
 | `1`–`9`, `0` | Flight speed (0 is fastest) |
 | `C` | Colour galaxies by type |
+| `−` `+` | Darker / brighter |
 | `P` | Hide the help panel |
 
 Colours: BGS (bright nearby galaxies) orange, LRG (luminous red galaxies) red,
@@ -29,6 +30,9 @@ on the sky (RA/Dec) as seen from Earth, and the redshift and comoving distance
 of your position.
 
 On phones only orbit mode is available; tap the panel to toggle colours.
+
+Galaxies are drawn so that the picture looks the same on any screen (Retina or
+not, any window size or browser); see `public/js/galaxyRenderer.js`.
 
 ## Running locally
 

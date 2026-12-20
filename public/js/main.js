@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'OrbitControls';
 import { FlyControls } from 'FlyControls';
+import { GalaxyRenderer, createGalaxyMaterial } from './galaxyRenderer.js';
 
 const h = 0.7;
 
@@ -15,6 +16,10 @@ const MAX_FRAME_TIME = 0.1; // seconds; avoids a jump after the tab was in the b
 // When leaving fly mode, orbit around a point at least this far ahead of the camera.
 const MIN_ORBIT_DISTANCE = 500;
 
+// Brightness of the galaxy map (tone-mapping exposure); +/- change it by this factor
+const DEFAULT_EXPOSURE = 2;
+const EXPOSURE_STEP = 1.4;
+
 const color_code = [
         [1.0, 0.8, 0.5], // BGS
         [1.0, 0.5, 0.5], // LRG
@@ -24,7 +29,7 @@ const color_code = [
 
 const isComputer = !window.mobileCheck();
 
-let scene, camera, controls, renderer;
+let scene, camera, controls, renderer, galaxyRenderer;
 let flyControls, orbitControls;
 let galaxyPoints;
 let hudElement, infoElement, loadingElement;
@@ -56,10 +61,16 @@ function init() {
   // camera.rotation.z = 2.06;
   
 
-  renderer = new THREE.WebGLRenderer({ antialias: true });
+  // Galaxies are drawn into an offscreen buffer and tone-mapped (see galaxyRenderer.js),
+  // so canvas antialiasing would only cost memory. Pixel ratio is capped at 2 for speed;
+  // brightness doesn't depend on it.
+  renderer = new THREE.WebGLRenderer({ antialias: false });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(window.devicePixelRatio);
   document.body.appendChild(renderer.domElement);
+
+  galaxyRenderer = new GalaxyRenderer(renderer);
+  galaxyRenderer.exposure = DEFAULT_EXPOSURE;
 
   orbitControls = new OrbitControls(camera, renderer.domElement);
 
@@ -102,6 +113,9 @@ function init() {
       case 'KeyP': togglePanel(); break;
       case 'KeyM': toggleControls(); break;
     }
+
+    if (event.key === '+' || event.key === '=') changeBrightness(EXPOSURE_STEP);
+    if (event.key === '-' || event.key === '_') changeBrightness(1 / EXPOSURE_STEP);
 
     if(/^[0-9]$/i.test(event.key)) {
       setSpeed(parseInt(event.key));
@@ -183,49 +197,20 @@ function toggleColor() {
   showColors = !showColors;
   // Before the galaxies have loaded, the material picks up showColors when it is created
   if (galaxyPoints) {
-    galaxyPoints.material.vertexColors = showColors;
-    galaxyPoints.material.needsUpdate = true; // Ensure the change is applied
+    galaxyPoints.material.uniforms.uUseColors.value = showColors ? 1 : 0;
   }
   updateInfoPanel();
+}
+
+function changeBrightness(factor) {
+  galaxyRenderer.exposure = Math.min(Math.max(galaxyRenderer.exposure * factor, 0.05), 50);
 }
 
 function onWindowResize() {
   camera.aspect = window.innerWidth/window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
-}
-
-// Create a circular texture for galaxies
-function createCircleTexture() {
-    const size = 128;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const context = canvas.getContext('2d');
-
-    // Create a radial gradient (white center fading to transparent)
-    const gradient = context.createRadialGradient(
-      size/2, size/2, 0,  // inner circle: center and radius 0
-      size/2, size/2, size/2 // outer circle: center and full radius
-    );
-
-    // Circle with stroke
-    // gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    // gradient.addColorStop(0.5, 'rgba(255, 255, 255, 1)');
-    // gradient.addColorStop(0.5, 'rgba(0, 0, 0, 1)');
-    // gradient.addColorStop(0.55, 'rgba(0, 0, 0, 1)');
-    // gradient.addColorStop(0.55, 'rgba(0, 0, 0, 0)');
-
-    // Glowy galaxies
-    gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    gradient.addColorStop(0.5, 'rgba(255, 255, 255, 1)');
-    gradient.addColorStop(0.8, 'rgba(255, 255, 255, 0)');
-
-    context.fillStyle = gradient;
-    context.fillRect(0, 0, size, size);
-
-    const texture = new THREE.CanvasTexture(canvas);
-    return texture;
+  galaxyRenderer.setSize();
 }
 
 async function loadTabularRedshift() {
@@ -271,28 +256,9 @@ async function loadGalaxyData() {
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geometry.setAttribute('tracerColor', new THREE.BufferAttribute(colors, 3));
 
-    // Simple material: galaxies are squares
-    // const material = new THREE.PointsMaterial({
-    //   size: 1,
-    //   // color: 0xffffff,
-    //   alphaTest: 0., // Ensures pixels with less alpha are discarded.
-    //   vertexColors: true  // Enable vertex colors
-    // });
-
-    // Circles with gradiets
-    const circleTexture = createCircleTexture();
-
-    const material = new THREE.PointsMaterial({
-        size: 2,
-        map: circleTexture,
-        transparent: true,
-        alphaTest: 0., // Ensures pixels with less alpha are discarded.
-        blending: THREE.AdditiveBlending,  // For a glowing or additive effect.
-        depthTest: false, // Prevents points from occluding each other.
-        vertexColors: showColors  // Enable vertex colors
-  });
+    const material = createGalaxyMaterial(showColors);
 
     galaxyPoints = new THREE.Points(geometry, material);
     // galaxyPoints.rotation.x = 3;
@@ -349,7 +315,7 @@ function animate() {
     controls.update();
   }
 
-  renderer.render(scene, camera);
+  galaxyRenderer.render(scene, camera, galaxyPoints && galaxyPoints.material);
 }
 
 function updateHUD() {
@@ -383,6 +349,7 @@ function updateInfoPanel() {
   ${isComputer && !orbitControls.enabled ? 'Change speed [0–9]<br>' : ''}
   ${flyMode}
   Colors ${isComputer ? '[C]' : '[tap here]'}: ${showColors ? 'enabled' : 'disabled'}<br>
+  ${isComputer ? 'Brightness [− +]<br>' : ''}
   ${isComputer ? 'Hide this panel [P]<br>' : ''}
   ${!isComputer ? 'Fly mode: computer-only<br>' : ''}
   
